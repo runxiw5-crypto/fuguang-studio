@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f6fb">
+  <title>浮光 · 人像工作室</title>
+  <link rel="stylesheet" href="/desk.css">
+  <link rel="icon" href="/fuguang.ico" sizes="any">
+  <script defer src="/locate.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true"><defs>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v2M3 18l2.4-6a2 2 0 0 1 2-1.3H21a1 1 0 0 1 1 1.3l-2.4 6.6a2 2 0 0 1-2 1.4H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="i-tick" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m4 17 5-5 4 4 3-3 5 5"/><circle cx="15.5" cy="8" r="1.5"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><path d="M3 12h5l2 3h4l2-3h5m-18 0v6a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-6l-3-7a2 2 0 0 0-2-1H8a2 2 0 0 0-2 1z"/></symbol>
+    <symbol id="i-wand" viewBox="0 0 24 24"><path d="M10 4c.8 5.8 2.2 7.1 8 8-5.8.9-7.2 2.2-8 8-.8-5.8-2.2-7.1-8-8 5.8-.9 7.2-2.2 8-8ZM19 2v5m-2.5-2.5h5M19 17v5m-2.5-2.5h5"/></symbol>
+    <symbol id="i-hair" viewBox="0 0 24 24"><path d="M3 15c5-2 3-10 11-12M4 20c7-3 5-11 12-13M10 21c4-3 4-6 6-8M19 12v7m-3.5-3.5h7"/></symbol>
+    <symbol id="i-align" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M12 2v6m0 8v6M2 12h6m8 0h6"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-white" viewBox="0 0 24 24"><path d="M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3m0 8v3a2 2 0 0 1-2 2h-3m-8 0H5a2 2 0 0 1-2-2v-3M7 17a5 4 0 0 1 10 0"/><circle cx="12" cy="9" r="3"/></symbol>
+    <symbol id="i-fill" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" stroke-dasharray="3 3"/><path d="M13 4H7a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h6Zm4 8h6m-3-3v6"/></symbol>
+    <symbol id="i-retry" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 1 7"/></symbol>
+    <symbol id="i-queue" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="5"/><path d="M11.5 11.5 21 2m-3 3 3 3m-6 0 2 2"/></symbol>
+  </defs></svg>
+  <header><div class="wrap bar">
+    <h1 class="studioName"><img width="44" height="44" src="/fuguang.png" alt=""><span>浮光</span><small>人像工作室</small></h1>
+    <span id="connection" class="connection">连接本机中</span>
+    <button type="button" class="subtle" id="apiSettings" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-key"/></svg>API 设置</button>
+    <button type="button" class="subtle" id="directory"><svg><use href="#i-folder"/></svg><span id="destination">选择下载总目录</span></button>
+  </div></header>
+  <main class="wrap layout">
+    <section class="left">
+      <div class="panel input">
+        <div class="title"><h2>添加照片</h2><span class="spec">自动对齐时输出 1440 × 1920</span></div>
+        <section id="drafts" aria-label="待确定的照片"></section>
+        <input id="files" type="file" multiple accept="image/jpeg,image/png,image/webp" hidden>
+        <button id="drop" class="drop">
+          <span class="stack" aria-hidden="true"><b></b><b></b><b><svg><use href="#i-image"/></svg></b></span>
+          <strong>拖入同一人的照片</strong>
+          <small>每次添加单独成组，可选白底、自动对齐、发丝优化、美颜和补全</small>
+          <span class="primary"><svg><use href="#i-plus"/></svg><span id="pickLabel">选择照片</span></span>
+        </button>
+        <div class="under"><span>JPG、PNG、WebP · 每张最多 20 MB</span><span>关闭自动对齐可保留原构图</span></div>
+        <p role="alert" id="inputError" class="error" hidden></p>
+      </div>
+      <div class="panel queue">
+        <div class="title"><h2><svg><use href="#i-queue"/></svg>工作区</h2><span id="counter" class="count"></span></div>
+        <section id="ingest" hidden></section>
+        <section id="active"></section>
+        <section id="waiting"></section>
+      </div>
+    </section>
+    <aside class="panel inbox">
+      <div class="tabs">
+        <button id="reviewTab" aria-pressed="true">待审查 <b id="reviewCount">0</b></button>
+        <button id="savedTab" aria-pressed="false">已下载 <b id="savedCount">0</b></button>
+      </div>
+      <div id="results"></div>
+      <div class="privacy"><span class="dot"></span>点击下载，自动在总目录下新建本组文件夹</div>
+    </aside>
+  </main>
+  <dialog id="arkDialog" aria-labelledby="arkTitle">
+    <div class="modalTop">
+      <h2 id="arkTitle"><svg aria-hidden="true"><use href="#i-key"/></svg>火山方舟</h2>
+      <span class="pill" id="keyStatus" role="status">未配置</span>
+      <button type="button" id="keyClose" class="icon" aria-label="关闭 API 设置"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="arkModel"><strong>Seedream 5.5</strong><span>形象补全</span></div>
+    <label for="arkKey">API Key</label>
+    <input id="arkKey" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"
+      maxlength="512" aria-describedby="keyHelp" placeholder="粘贴火山方舟 API Key">
+    <p id="keyHelp">密钥用当前 Windows 账户加密保存。保存时不联网，也不验证额度或权限。</p>
+    <p class="arkInfo">选照片后，开启「形象补全」并勾选「使用 Seedream 5.5」。有缺口时才向方舟发送对应照片，按量付费。</p>
+    <p id="keyError" class="error" role="alert" hidden></p>
+    <div class="keyActions">
+      <button type="button" class="plain" id="keyClear" hidden>清除密钥</button>
+      <button type="button" class="primary" id="keySave">保存密钥</button>
+    </div>
+  </dialog>
+  <dialog id="review" aria-labelledby="reviewTitle">
+    <div class="modalTop">
+      <button id="back" class="plain" hidden><svg><use href="#i-back"/></svg>返回整组</button>
+      <h2 id="reviewTitle"></h2><span id="reviewInfo"></span>
+      <div id="hairTools" hidden>
+        <span id="hairHint" role="status">背景杂乱时，建议开启发丝优化</span>
+        <button type="button" class="subtle" id="hairApply" aria-describedby="hairHint">
+          <svg aria-hidden="true"><use href="#i-hair"/></svg><span id="hairLabel">整组发丝优化</span>
+        </button>
+        <button type="button" class="plain" id="hairUndo" hidden>撤销整组优化</button>
+      </div>
+      <button id="close" class="icon" aria-label="关闭审查"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <section id="overview">
+      <div class="lineup" id="lineup"></div>
+      <div class="legend"><span>点击照片放大，对比原图和成片</span>
+        <label id="markControl" hidden><input id="markers" type="checkbox" checked>显示补全边界</label>
+      </div>
+      <div class="redoArea" hidden id="redoArea">
+        <div class="tools" id="redoTools"></div><button id="rerun" class="subtle">从原图重做</button>
+      </div>
+      <div id="saveRow" class="saveRow">
+        <button id="rootPath" class="plain"><svg><use href="#i-folder"/></svg><span></span></button>
+        <span> / </span><input type="text" id="setName" maxlength="72" aria-label="子文件夹名称">
+        <small>自动新建子文件夹</small>
+      </div>
+    </section>
+    <section id="detail" hidden>
+      <div class="detailHead">
+        <div class="mode" id="modes"><button data-mode="both" aria-pressed="true">同时查看</button><button data-mode="pair">并排</button><button data-mode="slide">滑动</button></div>
+        <button type="button" id="toneButton" class="subtle" title="仅校正补全区域的肤色，在本机处理，不重新生成" hidden>校正肤色</button>
+        <label>缩放 <input id="zoom" type="range" min="1" max="4" step=".1" value="1"><span id="zoomText">1.0×</span></label>
+      </div>
+      <div class="compare" id="compare"></div>
+      <div class="thumbs" id="thumbs"></div>
+    </section>
+    <p role="alert" id="reviewError" class="error" hidden></p>
+    <footer id="footer">
+      <button id="toggleRedo" class="plain"><svg><use href="#i-retry"/></svg>调整本组</button>
+      <button id="dismiss" class="plain">移出列表</button>
+      <span class="spacer"></span>
+      <button id="defer" class="subtle">稍后审查</button>
+      <button id="confirm" class="primary" disabled><svg><use href="#i-save"/></svg>下载本组</button>
+    </footer>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
