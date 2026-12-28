@@ -9,7 +9,8 @@ const defaults = () => ({white:true,align:true,hair:false,beauty:false,fill:fals
 const settingsText = options => Object.keys(names).filter(k=>options[k])
   .map(k=>k==="fill"&&options.cloud?"云端补全":names[k]).join(" · ")||"原图构图";
 const buttons = ["white","align","hair","wand","fill"];
-const baseText = j=>settingsText({...j.options,hair:false});
+const baseText = j=>(j.targets?.length<j.items.length?"选中 "+j.targets.length+" 张 · ":"")+settingsText({...j.options,hair:false});
+const isWhite = (j,v)=>v?.white??j.options.white;
 let downloading=null;
 let data = {jobs:[],folder:""}, tab="review", selected=null, loaded=false, saving=false, picker=null;
 let lastSeen=null, clockOffset=0, timer=0, displayMode="both", focusIndex=0, comparePos=50;
@@ -186,7 +187,7 @@ function renderIngest() {
   if(!data.jobs.some(j=>j.state==="waiting"||j.state==="running"))renderQueue();
   $("ingest").replaceChildren(...staging.map(task=>{
     const a=el("article"), row=el("div","rowHead");
-    row.append(el("strong","",task.job?label(task.job)+" · 重做":"新的一组 · "+task.files.length+" 张"),
+    row.append(el("strong","",task.job?label(task.job)+(task.targets?" · 继续处理":" · 重做"):"新的一组 · "+task.files.length+" 张"),
       el("span","pill"+(task.error?" warn":""),task.status));
     a.append(row);
     if(task.uncertain) {
@@ -229,6 +230,9 @@ function forget(task) {
 }
 async function alignment(task) {
   const indices=Array.from((task.job?.items??task.files).keys());
+  if(task.targets&&Number.isInteger(task.job.frontIndex)){
+    return indices.map(i=>({front:i===task.job.frontIndex}));
+  }
   if(!task.photos.length) {
     for(const i of indices) {
       task.status="正在定位头肩 "+(i+1)+" / "+indices.length;renderIngest();
@@ -262,7 +266,11 @@ async function prepare(task) {
     if(task.uncertain)return;
     task.status="正在加入队列";renderIngest();
     const meta={id:task.id,options:task.options,plans};
-    if(task.job) {
+    if(task.targets) {
+      const result=await act(task.job,"continue",{...meta,targets:task.targets});
+      tab="review";renderResults(true);
+      toast(label(result)+" 已排队，来自"+label(task.job));
+    } else if(task.job) {
       await act(task.job,"redo",meta);
     } else {
       meta.sizes=task.files.map(f=>f.size);
@@ -278,8 +286,9 @@ async function prepare(task) {
 function enqueue(task) {
   uploads=uploads.then(()=>prepare(task)).catch(e=>message("inputError",e.message));
 }
-function addGroup(files,options,job=null) {
-  const task={id:job?.id??crypto.randomUUID().replaceAll("-",""),files,options,job,photos:[],status:"准备入队"};
+function addGroup(files,options,job=null,targets=null) {
+  const id=job&&!targets?job.id:crypto.randomUUID().replaceAll("-","");
+  const task={id,files,options,job,targets,photos:[],status:"准备入队"};
   staging.push(task);renderIngest();enqueue(task);
 }
 function receive(files) {
@@ -322,6 +331,7 @@ function receive(files) {
     if(!options.align)tips.push("保留原构图，不裁切、不补全。");
     if(options.white&&!options.hair)tips.push("背景杂乱时，建议开启发丝优化。");
     if(options.fill)tips.push("锁定正脸，只修补其他角度缺损的轮廓。");
+    else if(options.align)tips.push("等比对齐，不拉伸补边。出片后可继续处理。");
     hint.hidden=!tips.length;
     hint.textContent=tips.join(" ");
   }
@@ -420,6 +430,77 @@ function renderQueue() {
 async function showSaved(j) {
   try {await act(j,"show");}catch(e){toast(e.message);}
 }
+function openNext(j,only=null) {
+  if(!j||saving||hairBusy(j)||$("nextEdit").open||!["saved","review"].includes(j.state))return;
+  const dialog=$("nextEdit"),tools=$("nextTools"),photos=$("nextPhotos");
+  const checked=()=>Array.from(photos.querySelectorAll("input:checked"),box=>Number(box.value));
+  $("nextTitle").textContent=label(j)+" · 继续处理";
+  message("nextError");
+  photos.replaceChildren(...j.items.map((v,i)=>{
+    const tile=el("label","nextChoice"),box=el("input");
+    box.type="checkbox";box.value=i;box.checked=only===null||only===i;
+    box.setAttribute("aria-label","处理第 "+(i+1)+" 张");
+    const tag=i===j.frontIndex?" · 正脸":v.note?.includes("等比对齐 · 请检查边缘")?" · 检查边缘":"";
+    tile.append(box,img(media(j,i,"jpg"),""),el("span","",pad(i+1)+tag));
+    return tile;
+  }));
+  const first=j.items[only??0];
+  const initial={...j.options,white:only===null?j.options.white:isWhite(j,first),
+    beauty:only===null?j.options.beauty:(first.beauty??j.options.beauty),
+    align:only===null?j.options.align:!first.size,fill:false,
+    hair:checked().every(i=>j.items[i].hair)};
+  settings(tools,initial,()=>j.items.length);
+  function refresh() {
+    const ids=checked(),options=choices(tools);
+    $("nextCount").textContent="已选 "+ids.length+" / "+j.items.length+" 张";
+    $("nextAll").textContent=ids.length===j.items.length?"取消全选":"全选";
+    $("nextRun").textContent=options.cloud?"确认云端补全并新建组":"确定并生成新组";
+    const finished=ids.filter(i=>j.items[i].arkDone||j.items[i].uniform&&j.items[i].marks?.length);
+    const reuse=finished.some(i=>options.align&&isWhite(j,j.items[i])===options.white&&
+      (!(j.items[i].beauty??j.options.beauty)||options.beauty));
+    const mode=options.fill?"从缓存原片补全，锁定正脸，只处理有缺口的其他角度。":
+      reuse?"将沿用已有补全。需重新扩图时，开启「形象补全」从原片处理。":
+      options.align?"从缓存原片等比对齐，不拉伸。需要扩图时请开启「形象补全」。":
+      "保留原片构图。开启自动对齐后可选择形象补全。";
+    $("nextHint").textContent=mode+(!options.fill&&finished.length&&!reuse?" 更改构图、白底或取消美颜会从原片重做。":"");
+    message("nextError");
+  }
+  tools.onclick=refresh;
+  tools.onchange=refresh;
+  photos.onchange=refresh;
+  $("nextAll").onclick=()=>{
+    const all=checked().length===j.items.length;
+    photos.querySelectorAll("input").forEach(box=>box.checked=!all);
+    refresh();
+  };
+  $("nextRun").onclick=()=>{
+    const ids=checked(),options=choices(tools);
+    if(!ids.length){message("nextError","请至少勾选一张照片。");return;}
+    if(options.fill&&ids.every(i=>i===j.frontIndex)){
+      message("nextError","所选照片为锁定的正脸，请选择其他角度进行补全。");return;
+    }
+    const current=data.jobs.find(v=>v.id===j.id);
+    if(!current||current.revision!==j.revision||hairBusy(current)||!["review","saved"].includes(current.state)){
+      message("nextError","本组已更新，请重新打开继续处理。");return;
+    }
+    if(staging.some(t=>t.job?.id===j.id)){
+      message("nextError","本组正在准备，请先查看工作区里的任务。");return;
+    }
+    dialog.close();
+    if($("review").open)$("review").close();
+    addGroup(null,options,j,ids);
+  };
+  refresh();
+  dialog.showModal();dialog.scrollTop=0;
+}
+$("nextClose").onclick=()=>$("nextEdit").close();
+$("nextEdit").onclose=()=>{
+  $("nextPhotos").replaceChildren();
+  $("nextTools").replaceChildren();
+  $("nextTools").refreshArk=null;
+};
+$("nextOne").onclick=()=>openNext(selected,focusIndex);
+$("nextGroup").onclick=()=>openNext(selected);
 function resultCard(j) {
   const article=el("article","result");
   if(j.state==="review"||j.state==="failed") {
@@ -443,9 +524,9 @@ function resultCard(j) {
   }
   const saved=j.state==="saved",action=button("","cardOpen",()=>saved?showSaved(j):openReview(j));
   const marked=j.items.some(v=>v.marks?.length);
-  const skipped=j.items.some(v=>/跳过|请检查/.test(v.note));
-  const arkNotices=[...new Set(j.items.map(v=>v.arkNotice).filter(Boolean))];
-  const completed=j.items.filter(v=>v.arkDone).length;
+  const skipped=j.items.some(v=>!v.kept&&/跳过|请检查/.test(v.note));
+  const arkNotices=[...new Set(j.items.filter(v=>!v.kept).map(v=>v.arkNotice).filter(Boolean))];
+  const completed=j.items.filter(v=>v.arkDone&&!v.kept).length;
   const busy=hairBusy(j),warn=skipped||!!j.hairNotice||!!arkNotices.length;
   const row=summary(j,saved?"已下载":busy?hairProgress(j):warn?"请复核":marked?"有补全":j.items.length+" 张就绪",busy?"":warn?"warn":"good");
   if(busy)row.querySelector(".pill").prepend(el("i","spin"));
@@ -462,8 +543,9 @@ function resultCard(j) {
   link.dataset.job=j.id;link.disabled=!saved&&(saving||busy);
   link.setAttribute("aria-label",(saved?"打开文件夹 · ":"下载 · ")+label(j)+" · "+j.items.length+" 张");
   foot.append(info);
-  if(!saved&&j.options.white) {
-    const all=hair===j.items.length;
+  const eligible=j.items.filter(v=>isWhite(j,v));
+  if(!saved&&eligible.length) {
+    const all=eligible.every(v=>v.hair);
     const quick=button(all?"撤销优化":"发丝优化","subtle quickHair",()=>changeHair(j,"all",!all),all?"retry":"hair");
     quick.title=all?"撤销本组发丝优化":hair?"优化其余照片的发丝":"背景杂乱时，建议开启发丝优化";
     quick.setAttribute("aria-label",label(j)+(all?" 撤销发丝优化":" 发丝优化"));
@@ -472,13 +554,20 @@ function resultCard(j) {
     foot.append(quick);
   }
   foot.append(link);article.append(action,foot);
+  if(j.fromNumber)article.append(el("div","fromGroup","来自第 "+pad(j.fromNumber,3)+" 组"));
   if(!saved&&j.options.cloud){
     const status=completed?"Seedream 5.5 已补 "+completed+" 张":arkNotices.length?"未采用云端结果":"无需云端补全";
     const reason=arkNotices.length?" · "+arkNotices.join(" "):"";
     article.append(el("p","arkOutcome"+(arkNotices.length?" warning":""),status+reason));
   }
   if(!saved&&j.hairNotice&&!busy)article.append(el("p","error",j.hairNotice));
-  if(saved)article.append(button("清理本组缓存","plain",()=>dismiss(j)));
+  const actions=el("div","resultActions");
+  const next=button("继续处理","subtle nextAction",()=>openNext(j),"fill");
+  next.setAttribute("aria-label","继续处理"+label(j));
+  next.disabled=busy||downloading===j.id;
+  actions.append(next);
+  if(saved)actions.append(button("清理本组缓存","plain",()=>dismiss(j)));
+  article.append(actions);
   return article;
 }
 let lastList="";
@@ -572,19 +661,21 @@ function reviewControls() {
   const busy=hairBusy(j);
   // Only operations that replace or consume this result must wait.
   $("confirm").disabled=saving||busy||!loaded;
-  for(const id of ["dismiss","rerun","toggleRedo"])$(id).disabled=busy||saving;
+  for(const id of ["dismiss","rerun","toggleRedo","nextGroup","nextOne"])$(id).disabled=busy||saving;
+  $("nextGroup").hidden=$("nextOne").hidden=j.state!=="review";
   const photo=$("detail").hidden?null:j.items[focusIndex];
   const tone=$("toneButton");
   tone.hidden=j.state!=="review"||!photo?.arkDone||photo.colorSpace!=="sRGB"||photo.toneSkipped||
     !(photo.skinCuts?.length??photo.marks?.some(([side])=>side==="bottom"));
   tone.disabled=busy||saving||!loaded;
   tone.textContent=photo?.tone?"撤销校色":"校正肤色";
-  $("hairTools").hidden=j.state!=="review"||!j.options.white;
+  const eligible=j.items.filter(v=>isWhite(j,v));
+  $("hairTools").hidden=j.state!=="review"||!eligible.length||!!photo&&!isWhite(j,photo);
   if($("hairTools").hidden)return;
   const group=$("detail").hidden&&j.items.length>1;
   const index=$("detail").hidden?0:focusIndex;
-  const count=j.items.filter(v=>v.hair).length;
-  const active=group?count===j.items.length:!!j.items[index].hair;
+  const count=eligible.filter(v=>v.hair).length;
+  const active=group?count===eligible.length:!!j.items[index].hair;
   const partial=group&&count>0&&!active;
   $("hairUndo").hidden=busy||!partial;
   $("hairApply").disabled=$("hairUndo").disabled=saving||busy||!loaded;
@@ -592,7 +683,7 @@ function reviewControls() {
   $("hairApply").classList.toggle("undo",!busy&&active);
   $("hairApply").querySelector("use").setAttribute("href",!busy&&active?"#i-retry":"#i-hair");
   $("hairLabel").textContent=busy?hairProgress(j):active?(group?"撤销整组优化":"撤销发丝优化"):
-    partial?"优化其余 "+(j.items.length-count)+" 张":group?"整组发丝优化":"发丝优化";
+    partial?"优化其余 "+(eligible.length-count)+" 张":group?"整组发丝优化":"发丝优化";
   $("hairHint").textContent=busy?"可关闭窗口，后台继续处理":active?(group?"整组发丝已优化":"本张发丝已优化"):
     partial?count+" 张发丝已优化":"背景杂乱时，建议开启发丝优化";
   $("hairApply").onclick=()=>changeHair(j,group?"all":index,!active);
@@ -617,7 +708,7 @@ $("toneButton").onclick=async()=>{
 };
 
 async function changeHair(job,target,enabled) {
-  if(!job||hairBusy(job)||downloading===job.id||job.state!=="review"||!job.options.white)return;
+  if(!job||hairBusy(job)||downloading===job.id||job.state!=="review")return;
   const pending={enabled,until:Infinity};
   hairRequests.set(job.id,pending);
   if(selected?.id===job.id){message("reviewError");reviewControls();}
@@ -688,7 +779,7 @@ function loadLineup(j) {
     const image=img(media(j,i,v?.error?"src":"png"),"第 "+(i+1)+" 张");
     tile.append(image);tile.disabled=!!v?.error;
     if(!v?.error)tile.append(boundaries(v));
-    const caption=el("figcaption","",v?.error||v?.note||"");
+    const caption=el("figcaption","",v?.error||(v?.kept?"沿用上版":v?.note)||"");
     caption.prepend(el("b","",pad(i+1)));
     if(v?.hair)caption.append(el("span","pill","发丝已优化"));
     if(v?.tone)caption.append(el("span","pill","肤色已校正"));
@@ -851,7 +942,7 @@ function drawThumbs() {
 }
 for(const b of $("modes").children)b.onclick=()=>{displayMode=b.dataset.mode;drawCompare();};
 document.addEventListener("keydown",e=>{
-  if(!selected||$("detail").hidden||e.target.tagName==="INPUT"||!["ArrowLeft","ArrowRight"].includes(e.key))return;
+  if(!selected||$("nextEdit").open||$("detail").hidden||e.target.tagName==="INPUT"||!["ArrowLeft","ArrowRight"].includes(e.key))return;
   e.preventDefault();
   const direction=e.key==="ArrowLeft"?-1:1;
   const total=selected.items.length;

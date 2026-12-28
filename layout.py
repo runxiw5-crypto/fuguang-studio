@@ -197,7 +197,12 @@ def plan_group(engine, root, job):
     # A reference join changes the silhouette, the detected cuts and group scale.
     # Seedream must see the original exposure even when a historical patch exists.
     local_fill = job["options"]["fill"] and not job["options"].get("cloud", False)
+    framing = job.get("framing")
     for i in range(len(job["types"])):
+        prior=job["items"][i]
+        if framing and ((prior and "error" not in prior) or str(i) in job.get("finish",{})):
+            views.append(None)
+            continue
         front=bool(job.get("plans") and job["plans"][i]["front"])
         try:
             with engine.matting_gate:
@@ -213,7 +218,17 @@ def plan_group(engine, root, job):
         return views
     # The entire set has one target head size, with clearance for wide hairstyles.
     target=min(.523*H,min(.424*W*v.unit/max(v.right-v.x,v.x-v.left) for v in valid))
-    for v in valid:
+    for i,v in enumerate(views):
+        if not isinstance(v,View):
+            continue
+        if framing and framing[i]:
+            # Reuse only the camera-to-canvas transform, never a previous
+            # stretched raster. x and y use one shared, isotropic scale.
+            x,y,width,_=framing[i]
+            v.scale=W/(v.w*width)
+            v.dx=-x*v.w*v.scale
+            v.dy=-y*v.h*v.scale
+            continue
         v.scale=target/v.unit
         v.dx=W*.5-v.x*v.scale
         # 36% down from eyes to chin is the invariant facial centre.

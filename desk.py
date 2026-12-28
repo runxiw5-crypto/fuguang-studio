@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 ORIGINAL_ENV = {k:v for k,v in os.environ.items() if k != "OPENAI_API_KEY"}
-from pipeline import MergedStudio, PhotoError, check_plans, process, plan_group, process_hair, encode_pair
+from pipeline import MergedStudio, PhotoError, check_plans, process, plan_group, process_hair, encode_pair, finish_portrait
 from skin_tone import match_fill_skin
 from PIL import Image, UnidentifiedImageError
 from portrait_color import result_bytes, source_rgb
@@ -89,7 +89,12 @@ def recover():
 
 
 def view(job):
-    return {k:v for k,v in job.items() if k not in ("plans","priority","arkKeyId","arkSent")}
+    public={k:v for k,v in job.items() if k not in ("plans","priority","arkKeyId","arkSent","framing","finish")}
+    plans=job.get("plans")
+    if (isinstance(plans,list) and len(plans)==len(job["types"]) and
+            all(isinstance(p,dict) and type(p.get("front")) is bool for p in plans)):
+        public["frontIndex"]=next((i for i,p in enumerate(plans) if p["front"]),-1)
+    return public
 
 
 def state(since):
@@ -198,6 +203,105 @@ def submit(stream, length):
             shutil.rmtree(temp,ignore_errors=True)
 
 
+def copy_cached(root, temp, name, target=None):
+    source=root/name
+    dest=temp/(target or name)
+    if not source.is_file() or source.is_symlink() or source.resolve().parent!=root:
+        raise PhotoError("缺少本组缓存，请重新选择原片。")
+    # Originals are immutable and edits are published by atomic replacement.
+    # Each link survives clearing the other group. Copy on non-NTFS volumes.
+    try:
+        os.link(source,dest)
+    except OSError:
+        shutil.copyfile(source,dest)
+
+
+def continue_group(key,meta):
+    """Fork a reviewable version without overwriting the original review or export."""
+    global sequence
+    child=meta.get("id")
+    if not isinstance(child,str) or not re.fullmatch("[0-9a-f]{32}",child) or child==key:
+        raise PhotoError("请重新打开继续处理窗口。")
+    with EXPORT:
+        with LOCK:
+            previous=jobs.get(child)
+            if previous:
+                if previous.get("parentId")==key:
+                    return {"id":child,"number":previous["number"]}
+                raise PhotoError("版本已变化，请重新选择。")
+            source=check_job(key,meta,("saved","review"))
+            count=len(source["types"])
+            targets=meta.get("targets")
+            if (not isinstance(targets,list) or not targets or len(targets)>count or
+                    any(type(i) is not int or not 0<=i<count for i in targets) or
+                    len(set(targets))!=len(targets)):
+                raise PhotoError("请勾选要继续处理的照片。")
+            options,plans=validate_edits(meta,count)
+            binding=ark_binding(options)
+            targets=set(targets)
+            if plans and all(plans[i]["front"] for i in targets):
+                raise PhotoError("所选照片是锁定的正脸，请选择需要补全的侧面照片。")
+        root=CACHE/key
+        if root.is_symlink() or root.resolve().parent!=CACHE.resolve():
+            raise PhotoError("缓存位置异常，请重新添加原片。")
+        if shutil.disk_usage(CACHE).free < 256*1024**2:
+            raise PhotoError("工作室所在磁盘剩余空间不足。")
+        temp=CACHE/("upload-"+secrets.token_hex(12))
+        temp.mkdir()
+        try:
+            items=[None]*count
+            framing=[]
+            finish={}
+            for i,report in enumerate(source["items"]):
+                copy_cached(root,temp,f"{i}.src")
+                framing.append(report.get("box") if options["align"] and not report.get("size") else None)
+                white=report.get("white",source["options"]["white"])
+                beauty=report.get("beauty",source["options"]["beauty"])
+                if i in targets:
+                    # An additional cosmetic pass can keep the completed geometry.
+                    # A new fill always starts at the cached camera exposure.
+                    completed=report.get("arkDone") or (report.get("uniform") and report.get("marks"))
+                    if (not completed or options["fill"] or not options["align"] or
+                            white!=options["white"] or (beauty and not options["beauty"])):
+                        continue
+                    if options["beauty"] and not beauty:
+                        suffix=".tone" if report.get("tone") else ""
+                        copy_cached(root,temp,f"{i}{suffix}.png",f"{i}.prior.png")
+                        finish[str(i)]=report
+                        continue
+                # Snapshot the original pair and all active reversible variants.
+                items[i]=dict(report,kept=i not in targets,white=white,beauty=beauty)
+                if i in targets:
+                    items[i]["reused"]=True
+                    if not options["hair"]:
+                        items[i].pop("hair",None)
+                suffixes=[""]
+                if items[i].get("hair"):
+                    suffixes.append(".hair")
+                if report.get("tone"):
+                    suffixes.extend([s+".tone" for s in suffixes])
+                for suffix in suffixes:
+                    for ext in ("png","jpg"):
+                        copy_cached(root,temp,f"{i}{suffix}.{ext}")
+            with LOCK:
+                check_job(key,meta,("saved","review"))
+                if child in jobs:
+                    raise PhotoError("本组已入队，请核对列表。")
+                sequence+=1
+                job=dict(id=child,number=sequence,created=time.time(),priority=time.time_ns(),
+                         parentId=key,fromNumber=source["number"],targets=sorted(targets),
+                         options=options,plans=plans,types=list(source["types"]),items=items,
+                         framing=framing,finish=finish,state="waiting",revision=1,elapsed=0,**binding)
+                atomic(temp/"job.json",packed(job))
+                temp.rename(CACHE/child)
+                jobs[child]=job
+                changed()
+                return {"id":child,"number":job["number"]}
+        finally:
+            if temp.is_dir():
+                shutil.rmtree(temp,ignore_errors=True)
+
+
 def cloud_editor(job, index):
     if not job["options"].get("cloud") or job["plans"][index]["front"]:
         return None
@@ -253,11 +357,17 @@ def make_tone(engine, root, index, report):
 def item(engine, job, index, plan):
     root = CACHE/job["id"]
     try:
-        image, thumb, report = process(engine,(root/f"{index}.src").read_bytes(),job["options"],plan,
-                                       cloud_editor(job, index))
+        prior=job.get("finish",{}).get(str(index))
+        if prior:
+            rgb=decode((root/f"{index}.prior.png").read_bytes())
+            image,thumb,report=finish_portrait(engine,rgb,prior)
+        else:
+            image, thumb, report = process(engine,(root/f"{index}.src").read_bytes(),job["options"],plan,
+                                           cloud_editor(job, index))
+        report["white"]=job["options"]["white"]
         atomic(root/f"{index}.png", image)
         atomic(root/f"{index}.jpg", thumb)
-        if report.get("arkDone") and report.get("skinCuts"):
+        if not prior and report.get("arkDone") and report.get("skinCuts"):
             try:
                 if make_tone(engine, root, index, report):
                     report["tone"] = True
@@ -298,7 +408,9 @@ def work(engine):
                 job["elapsed"] = round(time.time()-job["started"],2)
                 job["state"] = "failed" if any("error" in v for v in job["items"]) else "review"
                 if job["state"] == "review" and job["options"].get("hair"):
-                    prepare_hair(job, list(range(len(job["items"]))))
+                    indices=[i for i,v in enumerate(job["items"]) if not v.get("kept") and not v.get("hair")]
+                    if indices:
+                        prepare_hair(job,indices)
                 changed(job)
 
 
@@ -322,14 +434,11 @@ def choose():
     if not PICKER.acquire(False):
         raise PhotoError("已有选择窗口，请在桌面选择总目录。")
     try:
-        exe=Path("D:/AI-Work/Tools/Python314/python.exe")
-        if not exe.is_file():
-            raise PhotoError("缺少本机文件夹选择器，请检查系统 Python。")
-        result = subprocess.run([str(exe),"-I","-B",str(HOME/"choose_folder.py"),folder],
+        result = subprocess.run([sys.executable,"-I","-B",str(HOME/"choose_folder.py"),folder],
                                 stdin=subprocess.DEVNULL, capture_output=True, env=ORIGINAL_ENV,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         if result.returncode:
-            raise PhotoError("打开目录选择器失败，请检查系统 Python 的 Tk 组件。")
+            raise PhotoError("打开目录选择器失败，请检查Windows PowerShell 是否可用。")
         value=result.stdout.decode("utf-8").strip()
         if not value:
             return {"cancelled":True}
@@ -411,7 +520,7 @@ def hair_action(key, meta):
     target, enable = meta.get("target"), meta.get("enabled")
     with EXPORT, LOCK:
         job = check_job(key, meta, ("review",))
-        if not job["options"]["white"] or type(enable) is not bool:
+        if type(enable) is not bool:
             raise PhotoError("发丝优化仅用于待审查的白底成片。")
         count = len(job["items"])
         if target == "all":
@@ -420,6 +529,9 @@ def hair_action(key, meta):
             indices = [target]
         else:
             raise PhotoError("请选择要处理的照片。")
+        indices = [i for i in indices if job["items"][i].get("white",job["options"]["white"])]
+        if not indices:
+            raise PhotoError("发丝优化仅用于待审查的白底成片。")
         indices = [i for i in indices if bool(job["items"][i].get("hair")) != enable]
         if indices:
             job = dict(job)
@@ -557,6 +669,8 @@ def export(key,meta):
 
 
 def update(action,key,meta):
+    if action=="continue":
+        return continue_group(key,meta)
     if action=="tone":
         return tone_action(key,meta)
     if action=="hair":
@@ -571,7 +685,7 @@ def update(action,key,meta):
                 raise PhotoError("缓存路径异常，未清理。")
             # Only local copies in this exact batch, never a selected source or an export.
             for i in range(len(job["types"])):
-                for ext in ("src", "png", "jpg", "hair.png", "hair.jpg", "tone.png", "tone.jpg",
+                for ext in ("src", "png", "jpg", "prior.png", "hair.png", "hair.jpg", "tone.png", "tone.jpg",
                             "hair.tone.png", "hair.tone.jpg"):
                     (root / f"{i}.{ext}").unlink(missing_ok=True)
             number=job["number"]
@@ -589,6 +703,9 @@ def update(action,key,meta):
             binding = ark_binding(options)
             job.pop("arkSent", None)
             job.pop("arkKeyId", None)
+            job.pop("framing", None)
+            job.pop("finish", None)
+            job.pop("targets", None)
             job.pop("hairNotice", None)
             job.update(options=options,plans=plans,items=[None]*len(job["types"]),state="waiting",
                        priority=time.time_ns(),revision=job["revision"]+1,elapsed=0,**binding)
@@ -693,7 +810,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,{"configured":configured})
             if self.path=="/api/folder":
                 return self.send(200,choose())
-            match=re.fullmatch(r"/api/(export|redo|retry|show|hide|hair|tone)/([0-9a-f]{32})",self.path)
+            match=re.fullmatch(r"/api/(export|redo|retry|show|hide|hair|tone|continue)/([0-9a-f]{32})",self.path)
             if match:
                 result=update(*match.groups(),meta)
                 return self.send(202 if result.get("accepted") else 200,result)

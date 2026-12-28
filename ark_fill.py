@@ -28,18 +28,20 @@ def hair_regions(plan):
     # sleeve pixels into the margin just to decide where to request outpainting.
     a = plan.alpha
     mh, mw = a.shape
-    sx, sy = plan.scale * plan.w / mw, plan.scale * plan.h / mh
-    head_end = min(mh, max(1, round((plan.chin + .04*plan.unit) * mh / plan.h)))
+    h,w = plan.joined.shape[:2] if plan.joined is not None else (plan.h,plan.w)
+    left,top = plan.dx-plan.offset[0]*plan.scale, plan.dy-plan.offset[1]*plan.scale
+    sx, sy = plan.scale * w / mw, plan.scale * h / mh
+    head_end = min(mh, max(1, round((plan.chin + plan.offset[1] + .04*plan.unit) * mh / h)))
     for side in plan.cuts:
         if side == "top":
-            seam, length = round(plan.dy), W
+            seam, length = round(top), W
             contact = a[:max(2, round(.008*mh)), :].max(0)
-            offset, step = plan.dx, sx
+            offset, step = left, sx
         elif side in ("left", "right"):
-            seam, length = round(plan.dx + (plan.w*plan.scale if side == "right" else 0)), H
+            seam, length = round(left + (w*plan.scale if side == "right" else 0)), H
             strip = a if side == "left" else a[:, ::-1]
             contact = strip[:head_end, :max(2, round(.008*mw))].max(1)
-            offset, step = plan.dy, sy
+            offset, step = top, sy
         else:
             continue
         along = np.flatnonzero(contact > .13)
@@ -54,31 +56,31 @@ def hair_regions(plan):
 
 
 def garment_regions(plan, pad):
-    # Inspect the real crop before local projection stretches the fabric.
+    # Inspect the actual crop, including any registered reference margins.
     scale = plan.scale
     chin = plan.chin * scale + plan.dy
-    if plan.joined is not None:
-        return
+    h,w = plan.joined.shape[:2] if plan.joined is not None else (plan.h,plan.w)
+    left,top = plan.dx-plan.offset[0]*scale, plan.dy-plan.offset[1]*scale
     for side in ("left", "right"):
         contact = shoulder(plan, side)
         if contact is None:
             continue
         y, _, inset = contact
-        gap = (plan.dx if side == "left" else W - plan.dx - plan.w * scale) + inset
+        gap = (left if side == "left" else W - left - w * scale) + inset
         if 32 <= gap < .43 * W and y < H - 42:
             seam = round(gap if side == "left" else W - gap)
             yield side, seam, max(0, round(max(y - 74, chin - 52))), H, "肩线、袖子和衣料"
     a = plan.alpha
     mh, mw = a.shape
     inset = flat_margin(a[::-1, mw//4:3*mw//4].T)
-    rows = round((plan.h - pad) / plan.h * mh) if pad else mh - inset
-    end = round(plan.dy + plan.h * scale * rows / mh)
+    rows = round((h - pad) / h * mh) if pad else mh - inset
+    end = round(top + h * scale * rows / mh)
     band = a[max(0, rows - max(4, round(mh * .022))):rows]
     if (chin + 16 < end <= H - 36 and band.size and np.mean(band > .42) > .18):
         yield "bottom", end, 0, W, "上衣下沿、肩膀和布料纹理"
 
 
-def _weights(areas, face, plan):
+def repair_weights(areas, face, plan):
     # Feather into the known side of each seam without writing to the face.
     weight = np.zeros((H, W), np.float32)
     boxes, marks = [], []
@@ -126,7 +128,13 @@ def _weights(areas, face, plan):
 def _registered(source, candidate, weight):
     # Reject a new composition. A near-identical unshifted image needs no resampling.
     if candidate.shape != source.shape:
-        candidate = cv2.resize(candidate, (W, H), interpolation=cv2.INTER_CUBIC)
+        h,w = candidate.shape[:2]
+        if abs(w*H/(h*W)-1.) > .01:
+            raise ArkFailure("云端结果宽高比已变化，已保留原构图。")
+        k = max(W/w,H/h)
+        transform = np.float64([[k,0,(W-k*w)/2],[0,k,(H-k*h)/2]])
+        candidate = cv2.warpAffine(candidate,transform,(W,H),flags=cv2.INTER_CUBIC,
+                                   borderMode=cv2.BORDER_REPLICATE)
     anchors = (weight == 0) & (source.min(axis=2) < 222)
     if np.count_nonzero(anchors) < 4096:
         raise ArkFailure("原图缺少可靠的对齐区域。")
@@ -154,7 +162,7 @@ def _registered(source, candidate, weight):
 
 
 def repair(engine, send, rgb, alpha, plan, face, areas, white):
-    weight, boxes, marks = _weights(areas, face, plan)
+    weight, boxes, marks = repair_weights(areas, face, plan)
     if not boxes or np.count_nonzero(weight > .5) < 512:
         raise ArkFailure("缺口太小或靠近面部，未上传。")
     prompt = ("图1是按原始比例放入画布的人像。只从原片截断处向外延续，限定在"

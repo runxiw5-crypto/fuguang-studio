@@ -58,7 +58,7 @@ internal static class PortraitLauncher
         if (Ready()) return;
         string python = Path.GetFullPath(Path.Combine(Home, @"..\mirafans-five-view-lab\runtime\python.exe"));
         if (!File.Exists(python) || !File.Exists(Path.Combine(Home, "launch.py")) || !File.Exists(Path.Combine(Home, "desk.py")))
-            throw new IOException("没有找到工作室或运行环境。请保留 D 盘原来的工作室和五视图程序目录。");
+            throw new IOException("没有找到工作室或运行环境。请完整解压并保留工作室与 mirafans-five-view-lab 两个同级目录。");
         ProcessStartInfo options = new ProcessStartInfo(python, "-E -s -B -X utf8 launch.py --no-open");
         options.WorkingDirectory = Home;
         options.UseShellExecute = false;

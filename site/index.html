@@ -85,6 +85,20 @@
       <button type="button" class="primary" id="keySave">保存密钥</button>
     </div>
   </dialog>
+  <dialog id="nextEdit" aria-labelledby="nextTitle">
+    <div class="modalTop">
+      <h2 id="nextTitle">继续处理</h2>
+      <button type="button" id="nextClose" class="icon" aria-label="关闭继续处理"><svg><use href="#i-close"/></svg></button>
+    </div>
+    <div class="rowHead"><strong id="nextCount"></strong><button id="nextAll" class="plain" type="button">全选</button></div>
+    <div id="nextPhotos"></div>
+    <div class="tools" id="nextTools"></div>
+    <p class="hint" id="nextHint"></p>
+    <p class="error" id="nextError" role="alert" hidden></p>
+    <footer><span>保留原组和下载文件，未选照片沿用当前成片</span>
+      <button type="button" class="primary" id="nextRun">确定并生成新组</button>
+    </footer>
+  </dialog>
   <dialog id="review" aria-labelledby="reviewTitle">
     <div class="modalTop">
       <button id="back" class="plain" hidden><svg><use href="#i-back"/></svg>返回整组</button>
@@ -116,6 +130,7 @@
       <div class="detailHead">
         <div class="mode" id="modes"><button data-mode="both" aria-pressed="true">同时查看</button><button data-mode="pair">并排</button><button data-mode="slide">滑动</button></div>
         <button type="button" id="toneButton" class="subtle" title="仅校正补全区域的肤色，在本机处理，不重新生成" hidden>校正肤色</button>
+        <button type="button" id="nextOne" class="subtle">继续处理本张</button>
         <label>缩放 <input id="zoom" type="range" min="1" max="4" step=".1" value="1"><span id="zoomText">1.0×</span></label>
       </div>
       <div class="compare" id="compare"></div>
@@ -124,6 +139,7 @@
     <p role="alert" id="reviewError" class="error" hidden></p>
     <footer id="footer">
       <button id="toggleRedo" class="plain"><svg><use href="#i-retry"/></svg>调整本组</button>
+      <button id="nextGroup" class="subtle">继续处理</button>
       <button id="dismiss" class="plain">移出列表</button>
       <span class="spacer"></span>
       <button id="defer" class="subtle">稍后审查</button>

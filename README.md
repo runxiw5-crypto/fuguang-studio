@@ -10,7 +10,7 @@
 
 ## 从源码重建启动器
 
-本仓库保存工作室源码、图标和浏览器端定位资源。使用现有的 Windows 运行环境时，将项目和 `mirafans-five-view-lab` 放在同一个父目录下。工作室从后者加载 Python 运行环境、推理代码和模型。选择保存目录使用本机安装的 Python 3.14，具体路径见 `desk.py` 中的 `choose()`。
+本仓库保存工作室源码、图标和浏览器端定位资源。使用现有的 Windows 运行环境时，将项目和 `mirafans-five-view-lab` 放在同一个父目录下。工作室从后者加载 Python 运行环境、推理代码和模型。选择保存目录使用 Windows 自带的 PowerShell 和 Windows Forms。
 
 在安装了 .NET Framework 4.x 的 Windows 上，进入项目目录，在 PowerShell 执行以下命令。
 
@@ -24,3 +24,19 @@
 ## 照片和密钥
 
 照片、补全参考、队列、任务记录、启动日志和密钥只保存在本机，均不纳入版本控制。仅在你主动选择 Seedream 且检测到需要修补的区域时，工作室才会将相关照片发往火山方舟。已有成片的肤色校正在本机完成。
+
+## 同事使用与开发
+
+在私有仓库 Releases 下载 Fuguang-Windows-x64.zip，完整解压到可写的短路径（例如 C:\FG）。使用 Windows 10/11 x64，需系统自带的 .NET Framework 4.8、Windows PowerShell 5.1 和现代浏览器。双击 fuguang-studio 内的浮光.exe。首次使用选择自己的成片目录，按需填写自己的方舟密钥。仅在本机使用，勿将整个使用过的目录重新分发。
+
+压缩包包含同版源码和独立运行环境。用 Git 协作时，在解压根目录运行以下命令，保留原文件夹作为参考。
+
+```powershell
+git clone https://github.com/runxiw5-crypto/fuguang-studio.git studio-dev
+cd studio-dev
+git switch -c colleague-edits
+.\build.ps1
+.\浮光.exe
+```
+
+两个版本共用 4025 端口，切换前退出旧服务或重启电脑。Python 和网页源码可直接修改，启动器源码变更后重新构建。模型、运行库和推理模块在同级 mirafans-five-view-lab 中，修改这些文件需另行交付。请通过分支和 Pull Request 提交改动，不提交照片、运行缓存或密钥。

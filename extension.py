@@ -1,4 +1,4 @@
-"""Geometry-only shoulder continuation and local repair of a severed hair contour."""
+"""Proportional placement and optional local inpainting at cut edges."""
 import cv2
 import numpy as np
 
@@ -48,12 +48,6 @@ def shoulder(v, side):
     far=np.median(starts[-4:],axis=0)
     slope=float(np.clip((near[1]-far[1])/max(1,far[0]-near[0]),.09,.92))
     return float(near[1]+near[0]*slope),slope,inset*sx
-
-
-def taper(distance, gap, reach):
-    # Smooth monotone inverse sampling. No repeated, mirrored or blank columns.
-    extent=max(reach+gap,1.86*gap)
-    return gap*np.maximum(0,1-distance/extent)**1.55
 
 
 def extend_backdrop(image,matte,rgb,mx,my,coverage):
@@ -114,131 +108,71 @@ def missing_shoulder(v, pad):
     return "请检查"+side+"肩 · 原片下方留白，建议补拍"
 
 
-def project(image,v,fill,white,pad=0):
-    """Local processing only. Seedream jobs use the original image canvas."""
+def project(image, v, white):
+    """One scale and translation for every pixel, including the torso and edges."""
     h,w=image.shape[:2]
-    scale=v.scale
-    left=v.dx-v.offset[0]*scale
-    top=v.dy-v.offset[1]*scale
-    right=left+w*scale
+    k=v.scale
+    left,top=v.dx-v.offset[0]*k, v.dy-v.offset[1]*k
     mh,mw=v.alpha.shape
-    inset=flat_margin(v.alpha[::-1,mw//4:3*mw//4].T)
-    bottom=top+scale*(h-pad) if pad else top+h*scale*(1.-inset/mh)
-    y,x=np.ogrid[:H,:W]
-    x=x.astype(np.float32);y=y.astype(np.float32)
-    mx=np.broadcast_to(x,(H,W)).copy()
-    my=np.broadcast_to(y,(H,W)).copy()
+    matrix=np.array([[k,0.,left],[0.,k,top]], np.float64)
+    rgb=cv2.warpAffine(image,matrix,(W,H),flags=cv2.INTER_CUBIC,
+                       borderMode=cv2.BORDER_CONSTANT,borderValue=(255,255,255))
+    matrix[0,0]*=w/mw
+    matrix[1,1]*=h/mh
+    alpha=cv2.warpAffine(v.alpha,matrix,(W,H),flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_CONSTANT,borderValue=0)
+    if not white:
+        # Only the backdrop may extend past the available photograph.
+        x=(np.arange(W,dtype=np.float32)-left)/k
+        y=(np.arange(H,dtype=np.float32)-top)/k
+        mx,my=np.meshgrid(x,y)
+        coverage=((mx>=0)&(mx<=w-1)&(my>=0)&(my<=h-1)).astype(np.float32)
+        extend_backdrop(image,v.alpha,rgb,mx,my,coverage)
     marks=[]
     for edge in v.used:
-        origin={"left":v.dx/W,"right":(v.dx+v.w*scale)/W,"top":v.dy/H,
-                "bottom":(v.dy+v.h*scale)/H}[edge]
+        origin={"left":v.dx/W,"right":(v.dx+v.w*k)/W,"top":v.dy/H,
+                "bottom":(v.dy+v.h*k)/H}[edge]
         if 0<origin<1:marks.append([edge,round(float(origin),6)])
-    # Keep normal chest crops reaching the bottom of the frame. Only the
-    # lower part of the garment is sampled more gradually, never the face.
-    if bottom<H+6:
-        gap=H-bottom+max(6,scale*3)
-        chin=v.chin*scale+v.dy
-        if pad and gap>.085*H and bottom-chin>max(36,.095*H):
-            # Avoid collapsing several hundred output rows into the last few
-            # pixels of a letterboxed selfie. Ramp in gradually below the chin.
-            reach=H-1-chin
-            fade=min(.095*H,.28*reach)
-            dist=np.maximum(0.,y-chin)
-            blend=np.where(dist<fade,dist*dist/(2*fade),dist-.5*fade)
-            my-=gap*blend/(reach-.5*fade)
-        else:
-            my-=taper(H-1-y,gap,max(32,min(.19*H,bottom-.69*H)))
-    for side,gap,direction in [("left",left,1),("right",W-right,-1)]:
-        contact=shoulder(v,side)
-        inset=contact[2] if contact is not None else 0.
-        if gap+inset < -6:continue
-        distance=x if direction>0 else W-1-x
-        margin=max(6.,scale*3)
-        if contact is not None:
-            shoulder_y,slope,_=contact
-            pull=taper(distance,max(0,gap+inset+margin),.159*W)
-            start=max(.595*H,min(shoulder_y-.067*H,.703*H))
-            end=max(start+22,min(shoulder_y-7,.798*H))
-            transition=ease((my-start)/(end-start))
-            offset=pull*transition
-            mx+=direction*offset
-            my-=offset*slope*(1-.90*ease((y-shoulder_y)/max(100,H-shoulder_y)))
-        if side in v.cuts and (not fill or v.front):
-            # With generation disabled only real source pixels are sampled.
-            pull=taper(distance,max(0,gap+margin),.159*W)
-            mx+=direction*pull*(1-transition if contact is not None else 1.)
-    mx=(mx-left)/scale
-    my=(my-top)/scale
-    rgb=cv2.remap(image,mx,my,cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
-    alpha=cv2.remap(v.alpha,mx*mw/w,my*mh/h,cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE)
-    alpha=np.clip(alpha,0.,1.)
-    # Replication is needed to locate a genuinely severed contour. Everywhere
-    # else stop at the last real pixel, including isolated flyaways at the top.
-    coverage=np.ones_like(alpha)
-    for side,d in (("top",my),("left",mx),("right",w-1-mx)):
-        if side not in v.cuts or not fill or v.front:
-            np.minimum(coverage,ease((d*scale+1.)/6.),out=coverage)
-    alpha*=coverage
-    if not white:
-        extend_backdrop(image,v.alpha,rgb,mx,my,coverage)
-    # Missing pixels are precisely those beyond this pose's known source.
-    # Garment pixels already covered by the smooth projection are excluded.
-    gaps={}
-    if fill and not v.front:
-        for side in v.cuts:
-            if side=="left": missing=mx<0
-            elif side=="right": missing=mx>=w
-            elif side=="top": missing=my<0
-            else:continue
-            actual=missing & (alpha>.13)
-            if np.count_nonzero(actual)<64:continue
-            mark={"left":left/W,"right":right/W,"top":top/H}[side]
-            if 0<mark<1:
-                gaps[side]=(missing,actual,float(mark))
-    return rgb,alpha,marks,gaps
+    return rgb,np.clip(alpha,0.,1.),marks
 
 
-def restore(engine,rgb,alpha,gaps,marks,white):
-    # Use a local high-resolution context and an overlap, not a full-frame
-    # 512px prediction pasted at the source boundary.
-    for side,(missing,actual,mark) in gaps.items():
-        ys,xs=np.nonzero(actual)
-        y0,y1=int(ys.min()),int(ys.max()+1)
-        x0,x1=int(xs.min()),int(xs.max()+1)
-        span=max(384,min(W,max(y1-y0,x1-x0)+int(.18*H)))
-        cx=int((x0+x1)/2);cy=int((y0+y1)/2)
-        if side=="top":cy=y0
-        x0=max(0,min(W-span,cx-span//2))
-        y0=max(0,min(H-span,cy-span//2))
-        section=np.s_[y0:y0+span,x0:x0+span]
-        tile=rgb[section]
-        outside=missing[section].astype(np.uint8)
-        # Give the model adjacent real hair and a small clean background margin.
-        distance=cv2.distanceTransform(1-outside,cv2.DIST_L2,3)
-        overlap=max(22,int(.047*span))
-        area=(distance<overlap).astype(np.float32)
-        chip=cv2.resize(tile,(512,512),interpolation=cv2.INTER_AREA).astype(np.float32)/255.
-        mask=cv2.resize(area,(512,512),interpolation=cv2.INTER_NEAREST)
-        result=engine.beauty.lama.run(None,{"image":np.ascontiguousarray(chip.transpose(2,0,1)[None]),
-                                             "mask":np.ascontiguousarray(mask[None,None])})[0][0]
-        pred=cv2.resize(np.clip(result.transpose(1,2,0),0.,255.),(span,span),interpolation=cv2.INTER_CUBIC)
-        # Match the local low-frequency colour. Preserve the detailed inner
-        # band and use a feathered transition instead of a vertical paste.
-        blurred=cv2.GaussianBlur(tile,(0,0),1.35)
-        fine=tile.astype(np.float32)-blurred
-        weight=1.-ease(distance/overlap)
-        blend=weight[:,:,None]
-        tile[:]=np.clip((1-blend)*tile+blend*pred+fine*blend*(1-blend),0,255).astype(np.uint8)
-        if white:
-            # Broken hair can produce a weak fringe. Re-segment the extension
-            # and whiten only background pixels beyond the source.
-            with engine.matting_gate:
-                a=engine.segment(rgb)
-            a=cv2.resize(a,(W,H),interpolation=cv2.INTER_LINEAR)[section]
-            tile[:]=np.clip(tile+(255.-tile)*((1.-ease(a/.33))*weight)[:,:,None],0,255).astype(np.uint8)
-            alpha[section]=alpha[section]*(1-weight)+a*weight
-        marks.append([side,round(mark,6)])
-    return rgb,alpha
+def restore(engine, rgb, alpha, weight, white):
+    """Predict missing pixels once, using a square context and the protected repair mask."""
+    zone=weight>0
+    ys,xs=np.nonzero(zone)
+    if len(xs)<64:
+        return rgb,alpha,False
+    # A vertical crop can be taller than the canvas is wide. Pad the model
+    # input to a square instead of squeezing the photograph to 512 x 512.
+    span=min(max(W,H),max(512,int(max(np.ptp(xs),np.ptp(ys)))+1+round(.18*H)))
+    w,h=min(span,W),min(span,H)
+    x=max(0,min(W-w,(int(xs.min())+int(xs.max())-w)//2))
+    y=max(0,min(H-h,(int(ys.min())+int(ys.max())-h)//2))
+    region=np.s_[y:y+h,x:x+w]
+    x0,y0=(span-w)//2,(span-h)//2
+    inner=np.s_[y0:y0+h,x0:x0+w]
+    chip=np.full((span,span,3),255,np.uint8)
+    chip[inner]=rgb[region]
+    missing=np.zeros((span,span),np.float32)
+    missing[inner]=zone[region]
+    small=cv2.resize(chip,(512,512),interpolation=cv2.INTER_AREA).astype(np.float32)/255.
+    mask=(cv2.resize(missing,(512,512),interpolation=cv2.INTER_AREA)>.05).astype(np.float32)
+    result=engine.beauty.lama.run(None,{"image":np.ascontiguousarray(small.transpose(2,0,1)[None]),
+                                        "mask":mask[None,None]})[0][0]
+    predicted=cv2.resize(result.transpose(1,2,0),(span,span),interpolation=cv2.INTER_CUBIC)[inner]
+    candidate=rgb.copy()
+    candidate[region][zone[region]]=np.clip(predicted[zone[region]],0,255).astype(np.uint8)
+    with engine.matting_gate:
+        matte=cv2.resize(engine.segment(candidate),(W,H),interpolation=cv2.INTER_LINEAR)
+    matte=np.clip(matte,0.,1.)
+    if np.count_nonzero((matte>.36)&(weight>.5))<64:
+        return rgb,alpha,False
+    fill=candidate[zone].astype(np.float32)
+    if white:
+        fill=255.-(255.-fill)*ease(matte[zone,None]/.33)
+    opacity=weight[zone,None]
+    rgb[zone]=np.clip(rgb[zone]*(1.-opacity)+fill*opacity+.5,0,255).astype(np.uint8)
+    return rgb,alpha*(1.-weight)+matte*weight,True
 
 
 def check_garment(alpha):

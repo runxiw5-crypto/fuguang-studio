@@ -56,9 +56,11 @@ def process_original(engine, data, options):
         with engine.matting_gate:
             alpha=protect_skin(engine,rgb,edge_aware(rgb,alpha))
             rgb=composite(rgb,alpha)
+    report["beauty"]=False
     if options["beauty"]:
         rgb,finish=engine.beauty.apply(rgb,alpha,face.move(0,0,scale) if face else None,
                                        face.height if face else 0.)
+        report["beauty"]=finish!="crop"
         report["note"]="未能定位皮肤 · 已跳过美颜" if finish=="crop" else "轻美颜"
     image,thumb=encode_pair(rgb)
     return image,thumb,report
@@ -87,7 +89,7 @@ def process(engine, data, options, plan, cloud_edit=None):
         rgb,matte=ark_fill.original_canvas(image,plan)
         marks=[]
     else:
-        rgb,matte,marks,gaps=project(image,plan,fill,white,pad)
+        rgb,matte,marks=project(image,plan,white)
     if np.count_nonzero(matte>.35)<500:
         raise PhotoError("未能定位主体，请更换清晰的单人照片。")
     rgb=source_rgb(rgb, data)
@@ -97,9 +99,9 @@ def process(engine, data, options, plan, cloud_edit=None):
             rgb=composite(rgb,matte)
     cloud_done = False
     cloud_notice = ""
+    areas = list(ark_fill.hair_regions(plan)) + list(ark_fill.garment_regions(plan, pad))
     if cloud and not plan.front:
         try:
-            areas = list(ark_fill.hair_regions(plan)) + list(ark_fill.garment_regions(plan, pad))
             if areas:
                 if cloud_edit is None:
                     raise ArkFailure("Seedream 当前不可用。")
@@ -116,26 +118,35 @@ def process(engine, data, options, plan, cloud_edit=None):
             cloud_notice = "云端修补未完成，未自动重试。"
         if cloud_notice:
             note.append(cloud_notice + "未补全，请复核。")
-    elif not cloud and gaps:
-        rgb,matte=restore(engine,rgb,matte,gaps,marks,white)
-        note.append("本地补全 · 请复核")
+    elif fill and not plan.front and areas:
+        weight,_,lines=ark_fill.repair_weights(areas,aligned,plan)
+        rgb,matte,repaired=restore(engine,rgb,matte,weight,white)
+        if repaired:
+            marks.extend(line for line in lines if line not in marks)
+            note.append("本地补全 · 请复核")
+        else:
+            note.append("本地未补全 · 请检查边缘")
     elif not cloud and plan.used:
         note.append("参考图补全")
     elif fill:
         note.append("正脸锁定" if plan.front else "仅对齐")
+    elif areas:
+        note.append("等比对齐 · 请检查边缘")
     if not check_garment(matte):
         note.append("请检查衣服边缘")
+    applied_beauty=False
     if beauty and not (fill and plan.front):
         rgb,finish=engine.beauty.apply(rgb,matte,aligned,face.height if face else 0.)
+        applied_beauty=finish!="crop"
         note.append("未能定位皮肤 · 已跳过美颜" if finish=="crop" else "轻美颜")
     image, thumb = encode_pair(rgb)
     # Only garment requests may touch exposed skin below the chin. A side
     # marker alone can also mean that only the back of the head was repaired.
     skin_cuts = [[side, int(seam), int(first)] for side, seam, first, _, subject in areas
                  if "头发" not in subject] if cloud_done else []
-    return image, thumb, {"colorSpace":"sRGB", "box": [round(float(v),7) for v in box],
+    return image, thumb, {"colorSpace":"sRGB", "uniform":True, "box": [round(float(v),7) for v in box],
                           "arkDone":cloud_done, "arkNotice":cloud_notice,
-                          "skinCuts":skin_cuts,
+                          "skinCuts":skin_cuts, "beauty":applied_beauty,
                           "marks":marks, "note":" · ".join(note),
                           "frame":[round(float(y*k+plan.dy),1) for y in (plan.top,plan.eye,plan.chin)]}
 
@@ -145,6 +156,23 @@ def encode_pair(rgb, standard=True):
     ratio=min(252/w,336/h)
     thumb = cv2.resize(rgb, (max(1,round(w*ratio)),max(1,round(h*ratio))), interpolation=cv2.INTER_AREA)
     return png_bytes(rgb, standard), jpeg_bytes(thumb, standard)
+
+
+def finish_portrait(engine,rgb,prior):
+    """Add a single beauty pass to an already completed sRGB image."""
+    with engine.matting_gate:
+        face=engine.face(rgb)
+        alpha=engine.segment(rgb)
+    matte=cv2.resize(alpha,rgb.shape[1::-1],interpolation=cv2.INTER_LINEAR)
+    rgb,mode=engine.beauty.apply(rgb,matte,face,face.height if face else 0.)
+    report=dict(prior,reused=True,kept=False,beauty=mode!="crop")
+    report.pop("hair",None)
+    if report.pop("tone",None):
+        # The selected tone is baked into this input. The source group still
+        # owns its reversible pair, and this version must not correct it twice.
+        report["toneSkipped"]=True
+    report["note"]="沿用补全 · "+("未能定位皮肤，已跳过美颜" if mode=="crop" else "轻美颜")
+    return (*encode_pair(rgb),report)
 
 
 def process_hair(engine, root, index, job):
@@ -158,9 +186,9 @@ def process_hair(engine, root, index, job):
     top, eye, chin = report.get("frame") or (.12*h, .42*h, .65*h)
     unit = max(100., .7*(chin-top)+.30*(chin-eye)/.472)
     with engine.matting_gate:
-        if not job["options"]["align"]:
+        if report.get("size"):
             guide,alpha,_,scale=original_view(engine,(root/f"{index}.src").read_bytes(),True,False)
-        elif job["options"].get("cloud") or report.get("marks") or not report.get("box"):
+        elif job["options"].get("cloud") or report.get("marks") or not report.get("box") or not report.get("uniform"):
             # Never rebuild a Seedream guide through the local stretching path.
             guide, scale = base, 1.
             alpha = cv2.resize(engine.segment(base), (W,H), interpolation=cv2.INTER_LINEAR)
@@ -174,7 +202,7 @@ def process_hair(engine, root, index, job):
             scale = plan.scale = W/(width*plan.w)
             plan.dx, plan.dy = -x*W/width, -y*H/height
             guide = decode(data)
-            guide, alpha, _, _ = project(guide, plan, job["options"]["fill"], True, padded_bottom(guide))
+            guide, alpha, _ = project(guide, plan, True)
             if standard:
                 guide = source_rgb(guide, data)
         alpha = refine_hair(guide, alpha, chin+.38*unit, scale)
